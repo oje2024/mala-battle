@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 #include "../common/protocol.h"
-#include "../common/game_rules.h"
+#include "../common/game-rules.h"
 
 #define MAX_INGREDIENT_NAME 64
 #define MAX_COMPLAINT_TEXT 256

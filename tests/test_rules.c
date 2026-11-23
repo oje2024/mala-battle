@@ -1,5 +1,5 @@
 
-#include "../common/game_rules.h"
+#include "../common/game-rules.h"
 #include "../game/game.h"
 
 #include <assert.h>

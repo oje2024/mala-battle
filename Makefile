@@ -19,7 +19,7 @@ $(BUILD_DIR)/protocol.o: common/protocol.c common/protocol.h | $(BUILD_DIR)
 $(BUILD_DIR)/test_protocol: tests/test_protocol.c $(BUILD_DIR)/protocol.o | $(BUILD_DIR)
 	$(CC) $(CFLAGS) tests/test_protocol.c $(BUILD_DIR)/protocol.o -o $@
 
-$(BUILD_DIR)/test_rules: tests/test_rules.c common/game_rules.h game/game.h common/protocol.h | $(BUILD_DIR)
+$(BUILD_DIR)/test_rules: tests/test_rules.c common/game-rules.h game/game.h common/protocol.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) tests/test_rules.c -o $@
 
 test: $(BUILD_DIR)/test_protocol $(BUILD_DIR)/test_rules
