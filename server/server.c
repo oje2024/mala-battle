@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "server.h"
+#include "game_manager.h"
+#include "score.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -12,9 +14,26 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
+#include <time.h>
 
 // Keeps the select()-based structure of mux_server.c.
 static volatile sig_atomic_t running = 1;
+static ScoreBoard scoreboard;
+static struct timespec shift_deadline;
+static uint32_t next_game_id = 1;
+static int current_shift = SHIFT_OPEN;
+
+static struct timespec add_seconds(struct timespec t, int seconds)
+{
+    t.tv_sec += seconds;
+    return t;
+}
+static int time_reached(struct timespec now, struct timespec deadline)
+{
+    return now.tv_sec > deadline.tv_sec ||
+        (now.tv_sec == deadline.tv_sec && now.tv_nsec >= deadline.tv_nsec);
+}
+
 
 static void stop_server(int signo)
 {
@@ -49,6 +68,40 @@ static int send_reply(int fd, MessageType type, int round,
     return protocol_send(fd, &reply);
 }
 
+static int broadcast_game(Player players[], fd_set *reads,
+                          MessageType type, int round, uint32_t game_id,
+                          const char *payload)
+{
+    Message msg = {0};
+    msg.type = type;
+    msg.round = round;
+    msg.game_id = game_id;
+    snprintf(msg.payload, sizeof(msg.payload), "%s", payload);
+    int delivered = 0;
+    for (int i = 0; i < MAX_CLIENTS; ++i) {
+        if (players[i].fd < 0 || !players[i].active)
+            continue;
+        if (protocol_send(players[i].fd, &msg) < 0) {
+            perror("broadcast");
+            remove_client(&players[i], reads);
+        } else {
+            ++delivered;
+        }
+    }
+    return delivered;
+}
+
+static int send_game_reply(int fd, MessageType type, int round,
+                           uint32_t game_id, const char *payload)
+{
+    Message msg = {0};
+    msg.type = type;
+    msg.round = round;
+    msg.game_id = game_id;
+    snprintf(msg.payload, sizeof(msg.payload), "%s", payload);
+    return protocol_send(fd, &msg);
+}
+
 static int count_joined(const Player players[])
 {
     int n = 0;
@@ -67,45 +120,108 @@ static int count_ready(const Player players[])
     return n;
 }
 
-// Broadcast first-shift notification, NOT a minigame start.
+static void begin_minigame(Player players[], fd_set *reads,
+                           MalatangSession *session)
+{
+    if (game_manager_begin(session, MALATANG_MIN_INGREDIENTS,
+                           next_game_id++) < 0) {
+        perror("malatang_generate");
+        return;
+    }
+    char question[MAX_PAYLOAD_SIZE];
+    if (game_manager_question(session, question, sizeof(question)) < 0) {
+        perror("game_manager_question");
+        session->running = 0;
+        return;
+    }
+    broadcast_game(players, reads, MSG_GAME_START, current_shift,
+                   session->game_id, "MALATANG_KO");
+    broadcast_game(players, reads, MSG_QUESTION, current_shift,
+                   session->game_id, question);
+    printf("[MINIGAME] MALATANG game_id=%u shift=%d\n",
+           session->game_id, current_shift);
+}
+
 static void start_match(Player players[], fd_set *reads,
-                        ServerState *state)
+                        ServerState *state, MalatangSession *session)
 {
     char payload[MAX_PAYLOAD_SIZE];
-    size_t used = (size_t)snprintf(payload, sizeof(payload),
-                                   "OPEN|PLAYERS=");
+    size_t used = (size_t)snprintf(payload, sizeof(payload), "OPEN|PLAYERS=");
     int count = 0;
-
     for (int i = 0; i < MAX_CLIENTS; ++i) {
         players[i].active = players[i].fd >= 0 &&
                             players[i].joined && players[i].ready;
         if (players[i].active) {
             int n = snprintf(payload + used, sizeof(payload) - used,
                              "%s%d", count ? "," : "", players[i].player_id);
-            if (n < 0 || (size_t)n >= sizeof(payload) - used)
-                return;
+            if (n < 0 || (size_t)n >= sizeof(payload) - used) return;
             used += (size_t)n;
             ++count;
         }
     }
-
+    current_shift = SHIFT_OPEN;
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) return;
+    shift_deadline = add_seconds(now, SHIFT_SECONDS);
     *state = STATE_PLAYING;
-    printf("[GAME] OPEN started with %d players: %s\n", count, payload);
-
-    // All JOINed clients are informed; only listed IDs participate.
+    printf("[SHIFT] OPEN with %d players\n", count);
     for (int i = 0; i < MAX_CLIENTS; ++i) {
-        if (players[i].fd >= 0 && players[i].joined) {
-            if (send_reply(players[i].fd, MSG_SHIFT_START,
-                           SHIFT_OPEN, payload) < 0) {
-                perror("send SHIFT_START");
-                remove_client(&players[i], reads);
-            }
+        if (players[i].fd >= 0 && players[i].joined &&
+            send_reply(players[i].fd, MSG_SHIFT_START, SHIFT_OPEN, payload) < 0)
+            remove_client(&players[i], reads);
+    }
+    begin_minigame(players, reads, session);
+}
+
+static void finish_minigame(Player players[], fd_set *reads,
+                            ServerState *state, MalatangSession *session)
+{
+    char winner[80] = "NO_WINNER";
+    size_t used = 0;
+    int winners = 0;
+    for (int i = 0; i < MAX_CLIENTS; ++i) {
+        if (players[i].active && players[i].fd >= 0 && session->finished[i]) {
+            if (!winners) used = (size_t)snprintf(winner, sizeof(winner), "WIN|");
+            int n = snprintf(winner + used, sizeof(winner) - used,
+                             "%s%d", winners ? "," : "", players[i].player_id);
+            if (n > 0 && (size_t)n < sizeof(winner) - used) used += (size_t)n;
+            score_add(&scoreboard, i, POINT_WIN);
+            ++winners;
         }
+    }
+    session->running = 0;
+    broadcast_game(players, reads, MSG_MINIGAME_END, current_shift,
+                   session->game_id, winner);
+    char points[100];
+    if (score_format(&scoreboard, points, sizeof(points)) < 0) return;
+    broadcast_game(players, reads, MSG_SCORE_UPDATE, current_shift,
+                   session->game_id, points);
+    printf("[MINIGAME] %s %s\n", winner, points);
+
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) return;
+    if (!time_reached(now, shift_deadline)) {
+        begin_minigame(players, reads, session);
+        return;
+    }
+    broadcast_game(players, reads, MSG_SHIFT_END, current_shift, 0,
+                   "SHIFT_FINISHED");
+    if (current_shift < SHIFT_CLOSE) {
+        ++current_shift;
+        const char *name = current_shift == SHIFT_MIDDLE ? "MIDDLE" : "CLOSE";
+        shift_deadline = add_seconds(now, SHIFT_SECONDS);
+        broadcast_game(players, reads, MSG_SHIFT_START, current_shift, 0, name);
+        begin_minigame(players, reads, session);
+    } else {
+        broadcast_game(players, reads, MSG_GAME_END, current_shift, 0, points);
+        *state = STATE_FINISHED;
+        printf("[GAME] Finished %s\n", points);
     }
 }
 
 static int handle_message(Player players[], int idx, fd_set *reads,
-                          ServerState *state, const Message *message)
+                          ServerState *state, MalatangSession *session,
+                          const Message *message)
 {
     Player *player = &players[idx];
 
@@ -159,7 +275,7 @@ static int handle_message(Player players[], int idx, fd_set *reads,
 
             int joined = count_joined(players);
             if (joined >= 2 && count_ready(players) == joined)
-                start_match(players, reads, state);
+                start_match(players, reads, state, session);
             return 1;
         }
 
@@ -173,7 +289,44 @@ static int handle_message(Player players[], int idx, fd_set *reads,
         if (count_ready(players) < 2)
             return send_reply(player->fd, MSG_ERROR, SHIFT_LOBBY,
                               "NEED_TWO_READY");
-        start_match(players, reads, state);
+        start_match(players, reads, state, session);
+        return 1;
+    }
+
+    if (message->type == MSG_INGREDIENT_SUBMIT) {
+        if (*state != STATE_PLAYING || !session->running)
+            return send_reply(player->fd, MSG_ERROR, SHIFT_LOBBY,
+                              "NO_ACTIVE_MINIGAME");
+        if (!player->active)
+            return send_game_reply(player->fd, MSG_ERROR, current_shift,
+                                   session->game_id, "NOT_PARTICIPATING");
+        if (message->round != current_shift ||
+            message->game_id != session->game_id)
+            return send_game_reply(player->fd, MSG_ERROR, current_shift,
+                                   session->game_id, "STALE_GAME_ID_OR_ROUND");
+        if (session->finished[idx])
+            return send_game_reply(player->fd, MSG_ERROR, current_shift,
+                                   session->game_id, "ALREADY_COMPLETED");
+
+        struct timespec now;
+        if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) return -1;
+        if (game_manager_timed_out(session, now) ||
+            game_manager_tie_elapsed(session, now))
+            return send_game_reply(player->fd, MSG_ERROR, current_shift,
+                                   session->game_id, "MINIGAME_CLOSED");
+        IngredientStatus result = game_manager_submit(session, idx,
+                                                       message->payload);
+        const char *status = result == INGREDIENT_COMPLETE ? "COMPLETE" :
+                             result == INGREDIENT_ACCEPTED ? "ACCEPTED" :
+                             result == INGREDIENT_EXHAUSTED ? "EXHAUSTED" :
+                             "INVALID";
+        printf("[INGREDIENT] Player %d: %s -> %s\n",
+               player->player_id, message->payload, status);
+        if (send_game_reply(player->fd, MSG_INGREDIENT_RESULT, current_shift,
+                            session->game_id, status) < 0)
+            return -1;
+        if (result == INGREDIENT_COMPLETE)
+            printf("[FINISH] Player %d candidate winner\n", player->player_id);
         return 1;
     }
 
@@ -228,7 +381,9 @@ int main(int argc, char **argv)
         players[i].active = 0;
         protocol_reader_init(&players[i].reader);
     }
+    score_reset(&scoreboard);
     ServerState state = STATE_LOBBY;
+    MalatangSession session = {0};
     fd_set reads, ready;
     FD_ZERO(&reads);
     FD_SET(listen_fd, &reads);
@@ -241,11 +396,19 @@ int main(int argc, char **argv)
         for (int i = 0; i < MAX_CLIENTS; ++i)
             if (players[i].fd > maxfd)
                 maxfd = players[i].fd;
-        struct timeval timeout = {3, 0};
+        // Check deadlines even without incoming socket data.
+        struct timeval timeout = {0, 20000};
         int events = select(maxfd + 1, &ready, NULL, NULL, &timeout);
         if (events < 0) {
             if (errno == EINTR) continue;
             perror("select"); break;
+        }
+        if (state == STATE_PLAYING && session.running) {
+            struct timespec now;
+            if (clock_gettime(CLOCK_MONOTONIC, &now) == 0 &&
+                (game_manager_tie_elapsed(&session, now) ||
+                 game_manager_timed_out(&session, now)))
+                finish_minigame(players, &reads, &state, &session);
         }
         if (events == 0) continue;
 
@@ -316,7 +479,7 @@ int main(int argc, char **argv)
                         break;
                     }
                     if (handle_message(players, i, &reads,
-                                       &state, &message) < 0) {
+                                       &state, &session, &message) < 0) {
                         perror("handle_message");
                         remove_client(&players[i], &reads);
                         break;

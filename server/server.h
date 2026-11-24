@@ -16,7 +16,8 @@ typedef struct {
 
 typedef enum {
     STATE_LOBBY,
-    STATE_PLAYING
+    STATE_PLAYING,
+    STATE_FINISHED
 } ServerState;
 
 #endif
