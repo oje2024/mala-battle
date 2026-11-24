@@ -44,7 +44,16 @@ static int choose_type(GameType *type)
     // For reproducible network tests only. Ordinary server uses random weights.
     const char *forced = getenv("MALA_TEST_GAME");
     if (forced && forced[0]) {
-        if (!strcmp(forced, "MALATANG")) { *type=GAME_MALATANG_KO; return 0; }
+        if (!strcmp(forced, "MALATANG") ||
+                !strcmp(forced, "MALATANG_KO")) {
+                *type = GAME_MALATANG_KO;
+                return 0;
+            }
+
+        if (!strcmp(forced, "MALATANG_EN")) {
+                *type = GAME_MALATANG_EN;
+                return 0;
+            }
         if (!strcmp(forced, "GUOBAOROU")) { *type=GAME_GUOBAOROU; return 0; }
         if (!strcmp(forced, "CHINESE")) { *type=GAME_CHINESE; return 0; }
         if (!strcmp(forced, "COMPLAINT")) { *type=GAME_COMPLAINT; return 0; }
