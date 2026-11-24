@@ -121,11 +121,10 @@ static int count_ready(const Player players[])
 }
 
 static void begin_minigame(Player players[], fd_set *reads,
-                           MalatangSession *session)
+                           GameSession *session)
 {
-    if (game_manager_begin(session, MALATANG_MIN_INGREDIENTS,
-                           next_game_id++) < 0) {
-        perror("malatang_generate");
+    if (game_manager_begin(session, next_game_id++) < 0) {
+        perror("game_manager_begin");
         return;
     }
     char question[MAX_PAYLOAD_SIZE];
@@ -134,16 +133,18 @@ static void begin_minigame(Player players[], fd_set *reads,
         session->running = 0;
         return;
     }
+    const char *kind = game_manager_kind(session->type);
     broadcast_game(players, reads, MSG_GAME_START, current_shift,
-                   session->game_id, "MALATANG_KO");
-    broadcast_game(players, reads, MSG_QUESTION, current_shift,
-                   session->game_id, question);
-    printf("[MINIGAME] MALATANG game_id=%u shift=%d\n",
-           session->game_id, current_shift);
+                   session->game_id, kind);
+    broadcast_game(players, reads,
+                   session->type == GAME_COMPLAINT ? MSG_EVENT_START : MSG_QUESTION,
+                   current_shift, session->game_id, question);
+    printf("[MINIGAME] %s game_id=%u shift=%d\n",
+           kind, session->game_id, current_shift);
 }
 
 static void start_match(Player players[], fd_set *reads,
-                        ServerState *state, MalatangSession *session)
+                        ServerState *state, GameSession *session)
 {
     char payload[MAX_PAYLOAD_SIZE];
     size_t used = (size_t)snprintf(payload, sizeof(payload), "OPEN|PLAYERS=");
@@ -174,13 +175,20 @@ static void start_match(Player players[], fd_set *reads,
 }
 
 static void finish_minigame(Player players[], fd_set *reads,
-                            ServerState *state, MalatangSession *session)
+                            ServerState *state, GameSession *session)
 {
     char winner[80] = "NO_WINNER";
     size_t used = 0;
     int winners = 0;
+    if (session->type == GAME_COMPLAINT &&
+        session->complaint_first_slot >= 0 && !session->complaint_correct) {
+        for (int i = 0; i < MAX_CLIENTS; ++i)
+            if (players[i].active)
+                score_add(&scoreboard, i, POINT_COMPLAINT_WRONG_ALL);
+    }
     for (int i = 0; i < MAX_CLIENTS; ++i) {
-        if (players[i].active && players[i].fd >= 0 && session->finished[i]) {
+        if (players[i].active && players[i].fd >= 0 &&
+            game_manager_winner(session, i)) {
             if (!winners) used = (size_t)snprintf(winner, sizeof(winner), "WIN|");
             int n = snprintf(winner + used, sizeof(winner) - used,
                              "%s%d", winners ? "," : "", players[i].player_id);
@@ -220,7 +228,7 @@ static void finish_minigame(Player players[], fd_set *reads,
 }
 
 static int handle_message(Player players[], int idx, fd_set *reads,
-                          ServerState *state, MalatangSession *session,
+                          ServerState *state, GameSession *session,
                           const Message *message)
 {
     Player *player = &players[idx];
@@ -293,7 +301,7 @@ static int handle_message(Player players[], int idx, fd_set *reads,
         return 1;
     }
 
-    if (message->type == MSG_INGREDIENT_SUBMIT) {
+    if (message->type == MSG_INGREDIENT_SUBMIT || message->type == MSG_ANSWER) {
         if (*state != STATE_PLAYING || !session->running)
             return send_reply(player->fd, MSG_ERROR, SHIFT_LOBBY,
                               "NO_ACTIVE_MINIGAME");
@@ -307,26 +315,40 @@ static int handle_message(Player players[], int idx, fd_set *reads,
         if (session->finished[idx])
             return send_game_reply(player->fd, MSG_ERROR, current_shift,
                                    session->game_id, "ALREADY_COMPLETED");
-
         struct timespec now;
         if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) return -1;
         if (game_manager_timed_out(session, now) ||
             game_manager_tie_elapsed(session, now))
             return send_game_reply(player->fd, MSG_ERROR, current_shift,
                                    session->game_id, "MINIGAME_CLOSED");
-        IngredientStatus result = game_manager_submit(session, idx,
-                                                       message->payload);
-        const char *status = result == INGREDIENT_COMPLETE ? "COMPLETE" :
-                             result == INGREDIENT_ACCEPTED ? "ACCEPTED" :
-                             result == INGREDIENT_EXHAUSTED ? "EXHAUSTED" :
-                             "INVALID";
-        printf("[INGREDIENT] Player %d: %s -> %s\n",
-               player->player_id, message->payload, status);
-        if (send_game_reply(player->fd, MSG_INGREDIENT_RESULT, current_shift,
-                            session->game_id, status) < 0)
-            return -1;
-        if (result == INGREDIENT_COMPLETE)
-            printf("[FINISH] Player %d candidate winner\n", player->player_id);
+        if (message->type == MSG_INGREDIENT_SUBMIT) {
+            if (session->type != GAME_MALATANG_KO &&
+                session->type != GAME_MALATANG_EN)
+                return send_game_reply(player->fd, MSG_ERROR, current_shift,
+                                       session->game_id, "WRONG_MESSAGE_TYPE");
+            IngredientStatus result = game_manager_submit_ingredient(
+                session, idx, message->payload);
+            const char *status = result == INGREDIENT_COMPLETE ? "COMPLETE" :
+                                 result == INGREDIENT_ACCEPTED ? "ACCEPTED" :
+                                 result == INGREDIENT_EXHAUSTED ? "EXHAUSTED" :
+                                 "INVALID";
+            if (send_game_reply(player->fd, MSG_INGREDIENT_RESULT,
+                                current_shift, session->game_id, status) < 0)
+                return -1;
+        } else {
+            if (session->type == GAME_MALATANG_KO || session->type == GAME_MALATANG_EN)
+                return send_game_reply(player->fd, MSG_ERROR, current_shift,
+                                       session->game_id, "WRONG_MESSAGE_TYPE");
+            int result = game_manager_submit_answer(session, idx, message->payload);
+            if (result < 0)
+                return send_game_reply(player->fd, MSG_ERROR, current_shift,
+                                       session->game_id, "INVALID_ANSWER");
+            const char *status = session->type == GAME_CHINESE ? "SUBMITTED" :
+                                 result ? "CORRECT" : "WRONG";
+            if (send_game_reply(player->fd, MSG_RESULT,
+                                current_shift, session->game_id, status) < 0)
+                return -1;
+        }
         return 1;
     }
 
@@ -383,7 +405,7 @@ int main(int argc, char **argv)
     }
     score_reset(&scoreboard);
     ServerState state = STATE_LOBBY;
-    MalatangSession session = {0};
+    GameSession session = {0};
     fd_set reads, ready;
     FD_ZERO(&reads);
     FD_SET(listen_fd, &reads);
@@ -405,10 +427,19 @@ int main(int argc, char **argv)
         }
         if (state == STATE_PLAYING && session.running) {
             struct timespec now;
-            if (clock_gettime(CLOCK_MONOTONIC, &now) == 0 &&
-                (game_manager_tie_elapsed(&session, now) ||
-                 game_manager_timed_out(&session, now)))
-                finish_minigame(players, &reads, &state, &session);
+            if (clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
+                int done = 0;
+                if (session.type == GAME_COMPLAINT && session.complaint_first_slot >= 0)
+                    done = 1;
+                else if (session.type == GAME_CHINESE) {
+                    done = 1;
+                    for (int i=0;i<MAX_CLIENTS;i++)
+                        if (players[i].active && players[i].fd >= 0 && !session.finished[i])
+                            done = 0;
+                } else if (game_manager_tie_elapsed(&session, now)) done = 1;
+                if (done || game_manager_timed_out(&session, now))
+                    finish_minigame(players, &reads, &state, &session);
+            }
         }
         if (events == 0) continue;
 
