@@ -21,7 +21,7 @@
 
 // Minimum and maximum ingredients
 #define MALATANG_MIN_INGREDIENTS 5
-#define MALATANG_MAX_INGREDIENTS 8
+#define MALATANG_MAX_INGREDIENTS 13
 
 // Same ingredient may appear twice
 #define MALATANG_MAX_DUPLICATES 2
@@ -36,7 +36,7 @@
 // Guobaorou game
 // =====================================
 
-#define GUOBAOROU_CELL_COUNT 6
+#define GUOBAOROU_CELL_COUNT 9
 
 // Provisional: color change interval
 #define GUOBAOROU_FLASH_MS 700

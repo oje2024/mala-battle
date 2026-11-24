@@ -162,7 +162,7 @@ static void run_manual_play(void) {
         ? GAME_MALATANG_EN
         : GAME_MALATANG_KO;
 
-    printf("재료 개수 5~8 (Enter=5): ");
+    printf("재료 개수 5~13 (Enter=5): ");
     fflush(stdout);
 
     if (!read_line(input, sizeof(input))) {
