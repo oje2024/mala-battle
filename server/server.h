@@ -17,6 +17,7 @@ typedef struct {
 typedef enum {
     STATE_LOBBY,
     STATE_PLAYING,
+    STATE_SHIFT_BREAK,
     STATE_FINISHED
 } ServerState;
 

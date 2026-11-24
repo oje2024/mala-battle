@@ -20,6 +20,9 @@
 static volatile sig_atomic_t running = 1;
 static ScoreBoard scoreboard;
 static struct timespec shift_deadline;
+static struct timespec break_deadline;
+static int shift_start_points[MAX_CLIENTS];
+#define SHIFT_BREAK_SECONDS 5
 static uint32_t next_game_id = 1;
 static int current_shift = SHIFT_OPEN;
 
@@ -174,6 +177,59 @@ static void start_match(Player players[], fd_set *reads,
     begin_minigame(players, reads, session);
 }
 
+// A shift ranks players by the points earned *during this shift*.
+// Ties share a rank (competition ranking: 1,1,3).
+// Payload format:
+// SHIFT_FINISHED|RANKING=rank:player_id:shift_points:total_points,...
+static void format_shift_ranking(const Player players[],
+                                 char out[MAX_PAYLOAD_SIZE])
+{
+    int order[MAX_CLIENTS], count = 0;
+    for (int i = 0; i < MAX_CLIENTS; ++i) {
+        if (players[i].active) order[count++] = i;
+    }
+    for (int i = 0; i < count; ++i) {
+        for (int j = i + 1; j < count; ++j) {
+            int a = order[i], b = order[j];
+            int da = scoreboard.points[a] - shift_start_points[a];
+            int db = scoreboard.points[b] - shift_start_points[b];
+            if (db > da || (db == da && b < a)) {
+                int temp = order[i]; order[i] = order[j]; order[j] = temp;
+            }
+        }
+    }
+    size_t used = (size_t)snprintf(out, MAX_PAYLOAD_SIZE,
+                                   "SHIFT_FINISHED|RANKING=");
+    int previous_score = 0, rank = 0;
+    for (int i = 0; i < count; ++i) {
+        int slot = order[i];
+        int shift_score = scoreboard.points[slot] - shift_start_points[slot];
+        if (i == 0 || shift_score != previous_score) rank = i + 1;
+        int n = snprintf(out + used, MAX_PAYLOAD_SIZE - used,
+                         "%s%d:%d:%d:%d", i ? "," : "", rank,
+                         players[slot].player_id, shift_score,
+                         scoreboard.points[slot]);
+        if (n < 0 || (size_t)n >= MAX_PAYLOAD_SIZE - used) break;
+        used += (size_t)n;
+        previous_score = shift_score;
+    }
+}
+
+static void begin_next_shift(Player players[], fd_set *reads,
+                             ServerState *state, GameSession *session,
+                             struct timespec now)
+{
+    ++current_shift;
+    const char *name = current_shift == SHIFT_MIDDLE ? "MIDDLE" : "CLOSE";
+    for (int i = 0; i < MAX_CLIENTS; ++i)
+        shift_start_points[i] = scoreboard.points[i];
+    shift_deadline = add_seconds(now, SHIFT_SECONDS);
+    *state = STATE_PLAYING;
+    broadcast_game(players, reads, MSG_SHIFT_START, current_shift, 0, name);
+    printf("[SHIFT] %s started after break\n", name);
+    begin_minigame(players, reads, session);
+}
+
 static void finish_minigame(Player players[], fd_set *reads,
                             ServerState *state, GameSession *session)
 {
@@ -212,14 +268,14 @@ static void finish_minigame(Player players[], fd_set *reads,
         begin_minigame(players, reads, session);
         return;
     }
-    broadcast_game(players, reads, MSG_SHIFT_END, current_shift, 0,
-                   "SHIFT_FINISHED");
+    char ranking[MAX_PAYLOAD_SIZE];
+    format_shift_ranking(players, ranking);
+    broadcast_game(players, reads, MSG_SHIFT_END, current_shift, 0, ranking);
+    printf("[SHIFT] %d completed: %s\n", current_shift, ranking);
     if (current_shift < SHIFT_CLOSE) {
-        ++current_shift;
-        const char *name = current_shift == SHIFT_MIDDLE ? "MIDDLE" : "CLOSE";
-        shift_deadline = add_seconds(now, SHIFT_SECONDS);
-        broadcast_game(players, reads, MSG_SHIFT_START, current_shift, 0, name);
-        begin_minigame(players, reads, session);
+        break_deadline = add_seconds(now, SHIFT_BREAK_SECONDS);
+        *state = STATE_SHIFT_BREAK;
+        printf("[SHIFT] 5-second break before next shift\n");
     } else {
         broadcast_game(players, reads, MSG_GAME_END, current_shift, 0, points);
         *state = STATE_FINISHED;
@@ -424,6 +480,13 @@ int main(int argc, char **argv)
         if (events < 0) {
             if (errno == EINTR) continue;
             perror("select"); break;
+        }
+        if (state == STATE_SHIFT_BREAK) {
+            struct timespec now;
+            if (clock_gettime(CLOCK_MONOTONIC, &now) == 0 &&
+                time_reached(now, break_deadline)) {
+                begin_next_shift(players, &reads, &state, &session, now);
+            }
         }
         if (state == STATE_PLAYING && session.running) {
             struct timespec now;
