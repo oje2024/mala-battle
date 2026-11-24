@@ -2,7 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "../common/protocol.h"
-#include "../common/game_rules.h"
+#include "../common/game-rules.h"
 
 #include <assert.h>
 #include <stdint.h>
