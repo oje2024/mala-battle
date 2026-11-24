@@ -9,7 +9,14 @@ typedef struct {
     int fd;
     int player_id;
     int joined;
+    int ready;
+    int active;            // Participates in current match
     ProtocolReader reader;
 } Player;
+
+typedef enum {
+    STATE_LOBBY,
+    STATE_PLAYING
+} ServerState;
 
 #endif

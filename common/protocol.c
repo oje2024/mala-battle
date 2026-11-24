@@ -32,6 +32,7 @@ static int valid_type(MessageType type) {
         case MSG_SHIFT_START:
         case MSG_SHIFT_END:
         case MSG_MINIGAME_END:
+        case MSG_START_REQUEST:
             return 1;
 
         default:
