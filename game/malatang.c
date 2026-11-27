@@ -27,8 +27,16 @@ static const char *const INGREDIENTS_KO[] = {
     "두부",
     "메추리알",
     "새우",
-    "어묵",
-    "당면"
+    "죽순",
+    "중국당면",
+    "날치알완자",
+    "치즈떡",
+    "고구마떡",
+    "옥수수면",
+    "뉴진면",
+    "고수",
+    "유부",
+    "소세지"
 };
 
 // 영어 재료 목록
@@ -48,8 +56,16 @@ static const char *const INGREDIENTS_EN[] = {
     "tofu",
     "quail eggs",
     "shrimp",
-    "fish cake",
-    "glass noodles"
+    "bamboo shoots",
+    "bunmoja noodles",
+    "flying fish roe balls",
+    "cheese rice cake",
+    "sweet potato rice cake",
+    "corn noodles",
+    "New Jin noodles",
+    "coriander",
+    "fried tofu",
+    "sausage"
 };
 
 #define INGREDIENT_POOL_COUNT \

@@ -73,7 +73,7 @@ int guobaorou_generate(
 
     GuobaorouPuzzle generated = {0};
 
-    // 1~6번 칸 초기화
+    // 1~9번 칸 초기화
     for (int i = 0; i < GUOBAOROU_CELL_COUNT; ++i) {
         generated.sequence[i] = i + 1;
     }
@@ -118,14 +118,14 @@ int guobaorou_generate(
 
 int guobaorou_check(
     const GuobaorouPuzzle *puzzle,
-    const char *six_digits
+    const char *nine_digits
 ) {
-    if (puzzle == NULL || six_digits == NULL) {
+    if (puzzle == NULL || nine_digits == NULL) {
         errno = EINVAL;
         return -1;
     }
 
-    // 문제에 1~6이 정확히 한 번씩
+    // 문제에 1~9가 정확히 한 번씩
     // 포함되어 있는지 검증
     int seen[GUOBAOROU_CELL_COUNT + 1] = {0};
 
@@ -144,15 +144,15 @@ int guobaorou_check(
         seen[n] = 1;
     }
 
-    // 정확히 6자리인지 검사
-    if (strlen(six_digits) != GUOBAOROU_CELL_COUNT) {
+    // 정확히 9자리인지 검사
+    if (strlen(nine_digits) != GUOBAOROU_CELL_COUNT) {
         return 0;
     }
 
     // 정답 순서와 한 자리씩 비교
     for (int i = 0; i < GUOBAOROU_CELL_COUNT; ++i) {
         if (
-            six_digits[i] !=
+            nine_digits[i] !=
             (char)('0' + puzzle->sequence[i])
         ) {
             return 0;
