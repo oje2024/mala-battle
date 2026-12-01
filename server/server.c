@@ -57,6 +57,7 @@ static void remove_client(Player *player, fd_set *reads)
     player->joined = 0;
     player->ready = 0;
     player->active = 0;
+    player->nickname[0] = '\0';
     protocol_reader_init(&player->reader);
 }
 
@@ -123,8 +124,66 @@ static int count_ready(const Player players[])
     return n;
 }
 
+// Nicknames are UTF-8, 1-12 Unicode scalar values, up to 31 bytes.
+// ASCII permits letters, numbers, spaces, '_' and '-'. Delimiters
+// used in the lobby protocol are intentionally not allowed.
+static int nickname_valid(const char *name)
+{
+    size_t len = strlen(name);
+    if (len == 0 || len >= MAX_NICKNAME_BYTES ||
+        name[0] == ' ' || name[len - 1] == ' ')
+        return 0;
+
+    size_t chars = 0;
+    for (size_t i = 0; i < len;) {
+        unsigned char first = (unsigned char)name[i];
+        size_t n = 0;
+        if (first < 0x80) {
+            if (!((first >= 'A' && first <= 'Z') ||
+                  (first >= 'a' && first <= 'z') ||
+                  (first >= '0' && first <= '9') ||
+                  first == '_' || first == '-' || first == ' '))
+                return 0;
+            n = 1;
+        } else if (first >= 0xC2 && first <= 0xDF) {
+            n = 2;
+        } else if (first >= 0xE0 && first <= 0xEF) {
+            n = 3;
+        } else if (first >= 0xF0 && first <= 0xF4) {
+            n = 4;
+        } else {
+            return 0;
+        }
+        if (i + n > len) return 0;
+        for (size_t j = 1; j < n; ++j) {
+            unsigned char c = (unsigned char)name[i + j];
+            if (c < 0x80 || c > 0xBF) return 0;
+        }
+        // Reject overlong sequences, surrogate codepoints and values > U+10FFFF.
+        if (n == 3 && ((first == 0xE0 && (unsigned char)name[i + 1] < 0xA0) ||
+                       (first == 0xED && (unsigned char)name[i + 1] >= 0xA0)))
+            return 0;
+        if (n == 4 && ((first == 0xF0 && (unsigned char)name[i + 1] < 0x90) ||
+                       (first == 0xF4 && (unsigned char)name[i + 1] > 0x8F)))
+            return 0;
+        i += n;
+        if (++chars > 12) return 0;
+    }
+    return 1;
+}
+
+static int nickname_taken(const Player players[], int current,
+                          const char *nickname)
+{
+    for (int i = 0; i < MAX_CLIENTS; ++i)
+        if (i != current && players[i].fd >= 0 && players[i].joined &&
+            strcmp(players[i].nickname, nickname) == 0)
+            return 1;
+    return 0;
+}
+
 // Share the authoritative list of joined players and READY flags.
-// Payload: LOBBY|COUNT=2|PLAYERS=1:1,2:0
+// Payload: LOBBY|COUNT=2|PLAYERS=1:마라탕장인:1,2:Player2:0
 static void broadcast_lobby_state(Player players[], fd_set *reads)
 {
     char payload[MAX_PAYLOAD_SIZE];
@@ -136,8 +195,9 @@ static void broadcast_lobby_state(Player players[], fd_set *reads)
     for (int i = 0; i < MAX_CLIENTS; ++i) {
         if (players[i].fd < 0 || !players[i].joined) continue;
         int n = snprintf(payload + used, sizeof(payload) - (size_t)used,
-                         "%s%d:%d", added ? "," : "",
-                         players[i].player_id, players[i].ready);
+                         "%s%d:%s:%d", added ? "," : "",
+                         players[i].player_id, players[i].nickname,
+                         players[i].ready);
         if (n < 0 || (size_t)n >= sizeof(payload) - (size_t)used) return;
         used += n;
         ++added;
@@ -356,6 +416,26 @@ static int handle_message(Player players[], int idx, fd_set *reads,
         if (message->round != SHIFT_LOBBY || message->game_id != 0)
             return send_reply(player->fd, MSG_ERROR, SHIFT_LOBBY,
                               "INVALID_LOBBY_MESSAGE");
+        // Legacy empty JOIN is accepted for old manual clients and tests.
+        // New UIs should send the chosen nickname directly as JOIN payload.
+        char requested[MAX_NICKNAME_BYTES];
+        if (message->payload[0] == '\0') {
+            snprintf(requested, sizeof(requested),
+                     "Player%d", player->player_id);
+        } else {
+            size_t len = strlen(message->payload);
+            if (len >= sizeof(requested))
+                return send_reply(player->fd, MSG_ERROR, SHIFT_LOBBY,
+                                  "INVALID_NICKNAME");
+            memcpy(requested, message->payload, len + 1);
+        }
+        if (!nickname_valid(requested))
+            return send_reply(player->fd, MSG_ERROR, SHIFT_LOBBY,
+                              "INVALID_NICKNAME");
+        if (nickname_taken(players, idx, requested))
+            return send_reply(player->fd, MSG_ERROR, SHIFT_LOBBY,
+                              "NICKNAME_TAKEN");
+        snprintf(player->nickname, sizeof(player->nickname), "%s", requested);
         char info[64];
         snprintf(info, sizeof(info), "PLAYER_ID=%d", player->player_id);
         if (send_reply(player->fd, MSG_WELCOME, SHIFT_LOBBY, info) < 0)
@@ -516,6 +596,7 @@ int main(int argc, char **argv)
         players[i].joined = 0;
         players[i].ready = 0;
         players[i].active = 0;
+        players[i].nickname[0] = '\0';
         protocol_reader_init(&players[i].reader);
     }
     score_reset(&scoreboard);
@@ -594,6 +675,7 @@ int main(int argc, char **argv)
                     players[slot].joined = 0;
                     players[slot].ready = 0;
                     players[slot].active = 0;
+                    players[slot].nickname[0] = '\0';
                     protocol_reader_init(&players[slot].reader);
                     FD_SET(fd, &reads);
                     printf("[CONNECT] Player %d (fd: %d)\n",
