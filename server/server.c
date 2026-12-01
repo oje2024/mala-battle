@@ -123,6 +123,54 @@ static int count_ready(const Player players[])
     return n;
 }
 
+// Share the authoritative list of joined players and READY flags.
+// Payload: LOBBY|COUNT=2|PLAYERS=1:1,2:0
+static void broadcast_lobby_state(Player players[], fd_set *reads)
+{
+    char payload[MAX_PAYLOAD_SIZE];
+    int used = snprintf(payload, sizeof(payload),
+                        "LOBBY|COUNT=%d|PLAYERS=", count_joined(players));
+    if (used < 0 || (size_t)used >= sizeof(payload)) return;
+
+    int added = 0;
+    for (int i = 0; i < MAX_CLIENTS; ++i) {
+        if (players[i].fd < 0 || !players[i].joined) continue;
+        int n = snprintf(payload + used, sizeof(payload) - (size_t)used,
+                         "%s%d:%d", added ? "," : "",
+                         players[i].player_id, players[i].ready);
+        if (n < 0 || (size_t)n >= sizeof(payload) - (size_t)used) return;
+        used += n;
+        ++added;
+    }
+
+    for (int i = 0; i < MAX_CLIENTS; ++i) {
+        if (players[i].fd < 0 || !players[i].joined) continue;
+        if (send_reply(players[i].fd, MSG_LOBBY_STATE,
+                       SHIFT_LOBBY, payload) < 0)
+            remove_client(&players[i], reads);
+    }
+}
+
+// Send a countdown snapshot based on the server's monotonic deadlines.
+// Clients display a local countdown; server remains authoritative.
+static void broadcast_timer(Player players[], fd_set *reads,
+                            const char *phase, struct timespec deadline,
+                            uint32_t game_id, int display_ms)
+{
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) return;
+    long long remaining_ns =
+        (long long)(deadline.tv_sec - now.tv_sec) * 1000000000LL +
+        (long long)(deadline.tv_nsec - now.tv_nsec);
+    long long remaining_ms = remaining_ns > 0 ? remaining_ns / 1000000LL : 0;
+    char payload[128];
+    snprintf(payload, sizeof(payload),
+             "PHASE=%s|REMAINING_MS=%lld|DISPLAY_MS=%d",
+             phase, remaining_ms, display_ms);
+    broadcast_game(players, reads, MSG_TIMER_SYNC,
+                   current_shift, game_id, payload);
+}
+
 static void begin_minigame(Player players[], fd_set *reads,
                            GameSession *session)
 {
@@ -142,6 +190,10 @@ static void begin_minigame(Player players[], fd_set *reads,
     broadcast_game(players, reads,
                    session->type == GAME_COMPLAINT ? MSG_EVENT_START : MSG_QUESTION,
                    current_shift, session->game_id, question);
+    int display_ms = session->type == GAME_GUOBAOROU ?
+                     GUOBAOROU_CELL_COUNT * GUOBAOROU_FLASH_MS : 0;
+    broadcast_timer(players, reads, "MINIGAME", session->deadline,
+                    session->game_id, display_ms);
     printf("[MINIGAME] %s game_id=%u shift=%d\n",
            kind, session->game_id, current_shift);
 }
@@ -164,6 +216,8 @@ static void start_match(Player players[], fd_set *reads,
         }
     }
     current_shift = SHIFT_OPEN;
+    for (int i = 0; i < MAX_CLIENTS; ++i)
+        shift_start_points[i] = scoreboard.points[i];
     struct timespec now;
     if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) return;
     shift_deadline = add_seconds(now, SHIFT_SECONDS);
@@ -174,6 +228,7 @@ static void start_match(Player players[], fd_set *reads,
             send_reply(players[i].fd, MSG_SHIFT_START, SHIFT_OPEN, payload) < 0)
             remove_client(&players[i], reads);
     }
+    broadcast_timer(players, reads, "SHIFT", shift_deadline, 0, 0);
     begin_minigame(players, reads, session);
 }
 
@@ -226,6 +281,7 @@ static void begin_next_shift(Player players[], fd_set *reads,
     shift_deadline = add_seconds(now, SHIFT_SECONDS);
     *state = STATE_PLAYING;
     broadcast_game(players, reads, MSG_SHIFT_START, current_shift, 0, name);
+    broadcast_timer(players, reads, "SHIFT", shift_deadline, 0, 0);
     printf("[SHIFT] %s started after break\n", name);
     begin_minigame(players, reads, session);
 }
@@ -275,6 +331,7 @@ static void finish_minigame(Player players[], fd_set *reads,
     if (current_shift < SHIFT_CLOSE) {
         break_deadline = add_seconds(now, SHIFT_BREAK_SECONDS);
         *state = STATE_SHIFT_BREAK;
+        broadcast_timer(players, reads, "BREAK", break_deadline, 0, 0);
         printf("[SHIFT] 5-second break before next shift\n");
     } else {
         broadcast_game(players, reads, MSG_GAME_END, current_shift, 0, points);
@@ -305,6 +362,7 @@ static int handle_message(Player players[], int idx, fd_set *reads,
             return -1;
         player->joined = 1;
         printf("[JOIN] Player %d joined\n", player->player_id);
+        broadcast_lobby_state(players, reads);
         return 1;
     }
 
@@ -336,6 +394,7 @@ static int handle_message(Player players[], int idx, fd_set *reads,
             if (send_reply(player->fd, MSG_READY, SHIFT_LOBBY,
                            player->ready ? "READY_OK" : "UNREADY_OK") < 0)
                 return -1;
+            broadcast_lobby_state(players, reads);
 
             int joined = count_joined(players);
             if (joined >= 2 && count_ready(players) == joined)
@@ -543,6 +602,10 @@ int main(int argc, char **argv)
             }
         }
 
+        int joined_before_io[MAX_CLIENTS];
+        for (int i = 0; i < MAX_CLIENTS; ++i)
+            joined_before_io[i] = players[i].joined;
+
         for (int i = 0; i < MAX_CLIENTS; ++i) {
             int fd = players[i].fd;
             if (fd < 0 || !FD_ISSET(fd, &ready)) continue;
@@ -580,6 +643,14 @@ int main(int argc, char **argv)
                     }
                 }
             }
+        }
+        if (state == STATE_LOBBY) {
+            int lost_joined = 0;
+            for (int i = 0; i < MAX_CLIENTS; ++i) {
+                if (joined_before_io[i] && !players[i].joined)
+                    lost_joined = 1;
+            }
+            if (lost_joined) broadcast_lobby_state(players, &reads);
         }
         fflush(stdout);
     }
