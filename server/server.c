@@ -57,6 +57,7 @@ static void remove_client(Player *player, fd_set *reads)
     player->joined = 0;
     player->ready = 0;
     player->active = 0;
+    player->nickname[0] = '\0';
     protocol_reader_init(&player->reader);
 }
 
@@ -123,6 +124,113 @@ static int count_ready(const Player players[])
     return n;
 }
 
+// Nicknames are UTF-8, 1-12 Unicode scalar values, up to 31 bytes.
+// ASCII permits letters, numbers, spaces, '_' and '-'. Delimiters
+// used in the lobby protocol are intentionally not allowed.
+static int nickname_valid(const char *name)
+{
+    size_t len = strlen(name);
+    if (len == 0 || len >= MAX_NICKNAME_BYTES ||
+        name[0] == ' ' || name[len - 1] == ' ')
+        return 0;
+
+    size_t chars = 0;
+    for (size_t i = 0; i < len;) {
+        unsigned char first = (unsigned char)name[i];
+        size_t n = 0;
+        if (first < 0x80) {
+            if (!((first >= 'A' && first <= 'Z') ||
+                  (first >= 'a' && first <= 'z') ||
+                  (first >= '0' && first <= '9') ||
+                  first == '_' || first == '-' || first == ' '))
+                return 0;
+            n = 1;
+        } else if (first >= 0xC2 && first <= 0xDF) {
+            n = 2;
+        } else if (first >= 0xE0 && first <= 0xEF) {
+            n = 3;
+        } else if (first >= 0xF0 && first <= 0xF4) {
+            n = 4;
+        } else {
+            return 0;
+        }
+        if (i + n > len) return 0;
+        for (size_t j = 1; j < n; ++j) {
+            unsigned char c = (unsigned char)name[i + j];
+            if (c < 0x80 || c > 0xBF) return 0;
+        }
+        // Reject overlong sequences, surrogate codepoints and values > U+10FFFF.
+        if (n == 3 && ((first == 0xE0 && (unsigned char)name[i + 1] < 0xA0) ||
+                       (first == 0xED && (unsigned char)name[i + 1] >= 0xA0)))
+            return 0;
+        if (n == 4 && ((first == 0xF0 && (unsigned char)name[i + 1] < 0x90) ||
+                       (first == 0xF4 && (unsigned char)name[i + 1] > 0x8F)))
+            return 0;
+        i += n;
+        if (++chars > 12) return 0;
+    }
+    return 1;
+}
+
+static int nickname_taken(const Player players[], int current,
+                          const char *nickname)
+{
+    for (int i = 0; i < MAX_CLIENTS; ++i)
+        if (i != current && players[i].fd >= 0 && players[i].joined &&
+            strcmp(players[i].nickname, nickname) == 0)
+            return 1;
+    return 0;
+}
+
+// Share the authoritative list of joined players and READY flags.
+// Payload: LOBBY|COUNT=2|PLAYERS=1:마라탕장인:1,2:Player2:0
+static void broadcast_lobby_state(Player players[], fd_set *reads)
+{
+    char payload[MAX_PAYLOAD_SIZE];
+    int used = snprintf(payload, sizeof(payload),
+                        "LOBBY|COUNT=%d|PLAYERS=", count_joined(players));
+    if (used < 0 || (size_t)used >= sizeof(payload)) return;
+
+    int added = 0;
+    for (int i = 0; i < MAX_CLIENTS; ++i) {
+        if (players[i].fd < 0 || !players[i].joined) continue;
+        int n = snprintf(payload + used, sizeof(payload) - (size_t)used,
+                         "%s%d:%s:%d", added ? "," : "",
+                         players[i].player_id, players[i].nickname,
+                         players[i].ready);
+        if (n < 0 || (size_t)n >= sizeof(payload) - (size_t)used) return;
+        used += n;
+        ++added;
+    }
+
+    for (int i = 0; i < MAX_CLIENTS; ++i) {
+        if (players[i].fd < 0 || !players[i].joined) continue;
+        if (send_reply(players[i].fd, MSG_LOBBY_STATE,
+                       SHIFT_LOBBY, payload) < 0)
+            remove_client(&players[i], reads);
+    }
+}
+
+// Send a countdown snapshot based on the server's monotonic deadlines.
+// Clients display a local countdown; server remains authoritative.
+static void broadcast_timer(Player players[], fd_set *reads,
+                            const char *phase, struct timespec deadline,
+                            uint32_t game_id, int display_ms)
+{
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) return;
+    long long remaining_ns =
+        (long long)(deadline.tv_sec - now.tv_sec) * 1000000000LL +
+        (long long)(deadline.tv_nsec - now.tv_nsec);
+    long long remaining_ms = remaining_ns > 0 ? remaining_ns / 1000000LL : 0;
+    char payload[128];
+    snprintf(payload, sizeof(payload),
+             "PHASE=%s|REMAINING_MS=%lld|DISPLAY_MS=%d",
+             phase, remaining_ms, display_ms);
+    broadcast_game(players, reads, MSG_TIMER_SYNC,
+                   current_shift, game_id, payload);
+}
+
 static void begin_minigame(Player players[], fd_set *reads,
                            GameSession *session)
 {
@@ -142,6 +250,10 @@ static void begin_minigame(Player players[], fd_set *reads,
     broadcast_game(players, reads,
                    session->type == GAME_COMPLAINT ? MSG_EVENT_START : MSG_QUESTION,
                    current_shift, session->game_id, question);
+    int display_ms = session->type == GAME_GUOBAOROU ?
+                     GUOBAOROU_CELL_COUNT * GUOBAOROU_FLASH_MS : 0;
+    broadcast_timer(players, reads, "MINIGAME", session->deadline,
+                    session->game_id, display_ms);
     printf("[MINIGAME] %s game_id=%u shift=%d\n",
            kind, session->game_id, current_shift);
 }
@@ -164,6 +276,8 @@ static void start_match(Player players[], fd_set *reads,
         }
     }
     current_shift = SHIFT_OPEN;
+    for (int i = 0; i < MAX_CLIENTS; ++i)
+        shift_start_points[i] = scoreboard.points[i];
     struct timespec now;
     if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) return;
     shift_deadline = add_seconds(now, SHIFT_SECONDS);
@@ -174,6 +288,7 @@ static void start_match(Player players[], fd_set *reads,
             send_reply(players[i].fd, MSG_SHIFT_START, SHIFT_OPEN, payload) < 0)
             remove_client(&players[i], reads);
     }
+    broadcast_timer(players, reads, "SHIFT", shift_deadline, 0, 0);
     begin_minigame(players, reads, session);
 }
 
@@ -226,6 +341,7 @@ static void begin_next_shift(Player players[], fd_set *reads,
     shift_deadline = add_seconds(now, SHIFT_SECONDS);
     *state = STATE_PLAYING;
     broadcast_game(players, reads, MSG_SHIFT_START, current_shift, 0, name);
+    broadcast_timer(players, reads, "SHIFT", shift_deadline, 0, 0);
     printf("[SHIFT] %s started after break\n", name);
     begin_minigame(players, reads, session);
 }
@@ -275,6 +391,7 @@ static void finish_minigame(Player players[], fd_set *reads,
     if (current_shift < SHIFT_CLOSE) {
         break_deadline = add_seconds(now, SHIFT_BREAK_SECONDS);
         *state = STATE_SHIFT_BREAK;
+        broadcast_timer(players, reads, "BREAK", break_deadline, 0, 0);
         printf("[SHIFT] 5-second break before next shift\n");
     } else {
         broadcast_game(players, reads, MSG_GAME_END, current_shift, 0, points);
@@ -299,12 +416,33 @@ static int handle_message(Player players[], int idx, fd_set *reads,
         if (message->round != SHIFT_LOBBY || message->game_id != 0)
             return send_reply(player->fd, MSG_ERROR, SHIFT_LOBBY,
                               "INVALID_LOBBY_MESSAGE");
+        // Legacy empty JOIN is accepted for old manual clients and tests.
+        // New UIs should send the chosen nickname directly as JOIN payload.
+        char requested[MAX_NICKNAME_BYTES];
+        if (message->payload[0] == '\0') {
+            snprintf(requested, sizeof(requested),
+                     "Player%d", player->player_id);
+        } else {
+            size_t len = strlen(message->payload);
+            if (len >= sizeof(requested))
+                return send_reply(player->fd, MSG_ERROR, SHIFT_LOBBY,
+                                  "INVALID_NICKNAME");
+            memcpy(requested, message->payload, len + 1);
+        }
+        if (!nickname_valid(requested))
+            return send_reply(player->fd, MSG_ERROR, SHIFT_LOBBY,
+                              "INVALID_NICKNAME");
+        if (nickname_taken(players, idx, requested))
+            return send_reply(player->fd, MSG_ERROR, SHIFT_LOBBY,
+                              "NICKNAME_TAKEN");
+        snprintf(player->nickname, sizeof(player->nickname), "%s", requested);
         char info[64];
         snprintf(info, sizeof(info), "PLAYER_ID=%d", player->player_id);
         if (send_reply(player->fd, MSG_WELCOME, SHIFT_LOBBY, info) < 0)
             return -1;
         player->joined = 1;
         printf("[JOIN] Player %d joined\n", player->player_id);
+        broadcast_lobby_state(players, reads);
         return 1;
     }
 
@@ -336,6 +474,7 @@ static int handle_message(Player players[], int idx, fd_set *reads,
             if (send_reply(player->fd, MSG_READY, SHIFT_LOBBY,
                            player->ready ? "READY_OK" : "UNREADY_OK") < 0)
                 return -1;
+            broadcast_lobby_state(players, reads);
 
             int joined = count_joined(players);
             if (joined >= 2 && count_ready(players) == joined)
@@ -457,6 +596,7 @@ int main(int argc, char **argv)
         players[i].joined = 0;
         players[i].ready = 0;
         players[i].active = 0;
+        players[i].nickname[0] = '\0';
         protocol_reader_init(&players[i].reader);
     }
     score_reset(&scoreboard);
@@ -535,6 +675,7 @@ int main(int argc, char **argv)
                     players[slot].joined = 0;
                     players[slot].ready = 0;
                     players[slot].active = 0;
+                    players[slot].nickname[0] = '\0';
                     protocol_reader_init(&players[slot].reader);
                     FD_SET(fd, &reads);
                     printf("[CONNECT] Player %d (fd: %d)\n",
@@ -542,6 +683,10 @@ int main(int argc, char **argv)
                 }
             }
         }
+
+        int joined_before_io[MAX_CLIENTS];
+        for (int i = 0; i < MAX_CLIENTS; ++i)
+            joined_before_io[i] = players[i].joined;
 
         for (int i = 0; i < MAX_CLIENTS; ++i) {
             int fd = players[i].fd;
@@ -580,6 +725,14 @@ int main(int argc, char **argv)
                     }
                 }
             }
+        }
+        if (state == STATE_LOBBY) {
+            int lost_joined = 0;
+            for (int i = 0; i < MAX_CLIENTS; ++i) {
+                if (joined_before_io[i] && !players[i].joined)
+                    lost_joined = 1;
+            }
+            if (lost_joined) broadcast_lobby_state(players, &reads);
         }
         fflush(stdout);
     }
