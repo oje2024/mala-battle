@@ -427,26 +427,25 @@ static void lantern_art(int x)
 
 
 
+
 static void corner_art(void)
 {
-    style(GOLD, 0);
+    frame(0, 0, LINES, COLS, GOLD);
+    frame(1, 1, LINES - 2, COLS - 2, MUTED);
 
-    for (int x = 0; x < COLS; x++) {
-        move(0, x);
-        addnwstr(L"▄", 1);
+    style(GOLD, 1);
+    mvhline(0, 2, ACS_HLINE, 6);
+    mvhline(0, COLS - 8, ACS_HLINE, 6);
+    mvhline(LINES - 1, 2, ACS_HLINE, 6);
+    mvhline(LINES - 1, COLS - 8, ACS_HLINE, 6);
 
-        move(LINES - 1, x);
-        addnwstr(L"▀", 1);
-    }
-
-    for (int y = 1; y < LINES - 1; y++) {
-        move(y, 0);
-        addnwstr(L"▐", 1);
-
-        move(y, COLS - 1);
-        addnwstr(L"▌", 1);
-    }
+    mvvline(2, 0, ACS_VLINE, 4);
+    mvvline(2, COLS - 1, ACS_VLINE, 4);
+    mvvline(LINES - 6, 0, ACS_VLINE, 4);
+    mvvline(LINES - 6, COLS - 1, ACS_VLINE, 4);
 }
+
+
 
 
 
@@ -480,6 +479,7 @@ static void pot_art(int y, int x)
 
     pixel_art(y, x, rows, 16, 24, PAPER);
 }
+
 
 
 
@@ -551,61 +551,46 @@ static void pixel_logo(int y, int x, int w)
     }
 }
 
+
+static void spark_icon(int y, int x)
+{
+    static const char *rows[] = {
+        "0Y0",
+        "YYY",
+        "0Y0"
+    };
+
+    pixel_art(y, x, rows, 3, 3, WALL);
+}
+
+static void big_title(int y, int x, int w)
+{
+    centered(y,     x, w, "M A L A",   SIGN, 1);
+    centered(y + 1, x, w, "B A T T L E", SIGN, 1);
+}
+
 static void header(const ClientState *s)
 {
     corner_art();
 
-    int w = COLS - 8;
-    if (w > 76)
-        w = 76;
+    int w = COLS - 34;
+    if (w > 72)
+        w = 72;
 
     int x = (COLS - w) / 2;
 
-    fill(2, x, 6, w, JADE);
+    lantern_art(x - 14);
+    lantern_art(x + w + 1);
 
-    style(SIGN, 0);
-    mvhline(2, x, ACS_HLINE, w);
-    mvhline(7, x, ACS_HLINE, w);
+    fill(2, x, 7, w, JADE);
+    frame(2, x, 7, w, SIGN);
 
-    if (COLS >= 104) {
-        int sign_w = COLS - 38;
+    spark_icon(3, x + 4);
+    spark_icon(3, x + w - 7);
 
-        if (sign_w > 76)
-            sign_w = 76;
-
-        int sign_x = (COLS - sign_w) / 2;
-
-        fill(2, x, 6, w, WALL);
-        fill(2, sign_x, 6, sign_w, JADE);
-
-        style(SIGN, 0);
-        mvhline(2, sign_x, ACS_HLINE, sign_w);
-        mvhline(7, sign_x, ACS_HLINE, sign_w);
-
-        lantern_art(sign_x - 16);
-        lantern_art(sign_x + sign_w + 3);
-
-        centered(3, sign_x, sign_w,
-                 "麻辣湯大戰", SIGN, 1);
-
-        pixel_logo(4, sign_x, sign_w);
-    } else {
-        lantern_art(3);
-        lantern_art(COLS - 16);
-
-        int inner_x = 17;
-        int inner_w = COLS - 34;
-
-        centered(3, inner_x, inner_w,
-                 "麻 辣 湯 大 戰", SIGN, 1);
-
-        centered(5, inner_x, inner_w,
-                 "M A L A   B A T T L E",
-                 SIGN, 1);
-
-        centered(6, inner_x, inner_w,
-                 "HOT POT HOUSE", JADE, 0);
-    }
+    centered(3, x, w, "RETRO HOT POT ARCADE", JADE, 0);
+    big_title(4, x, w);
+    centered(7, x, w, "HOT POT HOUSE", PAPER, 0);
 
     char line[128];
 
@@ -613,21 +598,14 @@ static void header(const ClientState *s)
              "CHEF %02d  /  %s",
              s->player_id, shift(s->round));
 
-    if (s->screen == SCREEN_LOBBY) {
-        text_at(9, 6, COLS - 12,
-                line, WALL, 1);
-    } else {
-        text_at(8, 6, COLS - 28,
-                line, WALL, 1);
-    }
+    text_at(10, 6, COLS - 12, line, WALL, 1);
 
     if (s->screen == SCREEN_GAME) {
         snprintf(line, sizeof(line),
                  "SHIFT ~%02ds",
                  seconds(s->shift_start_ms + 60000));
 
-        text_at(8, COLS - 20, 14,
-                line, GOLD, 1);
+        text_at(10, COLS - 20, 14, line, GOLD, 1);
     }
 
     if (s->round > 0) {
@@ -643,16 +621,15 @@ static void header(const ClientState *s)
                      s->scores[i],
                      i + 1 == s->player_id ? " *" : "");
 
-            button(9, 6 + i * cell,
-                   cell - 1, line,
-                   i + 1 == s->player_id
-                   ? JADE : WALL);
+            button(11, 6 + i * cell, cell - 1, line,
+                   i + 1 == s->player_id ? JADE : WALL);
         }
     }
 
     style(MUTED, 0);
-    mvhline(10, 6, ACS_HLINE, COLS - 12);
+    mvhline(12, 6, ACS_HLINE, COLS - 12);
 }
+
 
 
 
@@ -664,96 +641,79 @@ static void header(const ClientState *s)
 
 
 
+
 static void lobby(const ClientState *s)
 {
     int w = COLS - 12;
-
-    if (w > 90)
-        w = 90;
+    if (w > 88)
+        w = 88;
 
     int x = (COLS - w) / 2;
-    int y = 12;
+    int y = 14;
 
-    fill(y, x, 12, w, PAPER);
+    fill(y, x, 11, w, PAPER);
+    frame(y, x, 11, w, INK);
+
     fill(y, x, 1, w, JADE);
-
-    centered(y, x, w,
-             "營業準備  /  GAME LOBBY",
-             JADE, 1);
+    centered(y, x, w, "PREP STATION / GAME LOBBY", JADE, 1);
 
     int divider = x + w / 2;
-
-    int left_x = x + 4;
-    int left_w = divider - left_x - 3;
-
+    int left_x = x + 8;
+    int left_w = divider - left_x - 4;
     int right_x = divider + 3;
-    int right_w = x + w - right_x - 3;
+    int right_w = x + w - right_x - 4;
 
     char line[160];
 
-    snprintf(line, sizeof(line),
-             "PLAYER NO. %02d", s->player_id);
+    snprintf(line, sizeof(line), "PLAYER NO. %02d", s->player_id);
+    text_at(y + 2, left_x, left_w, line, INK, 1);
 
-    text_at(y + 2, left_x, left_w,
-            line, INK, 1);
+    centered(y + 4, left_x, left_w, s->nickname, PAPER, 1);
 
-    text_at(y + 4, left_x, left_w,
-            s->nickname, PAPER, 1);
-
-    int status_w = 16;
-
+    int status_w = 14;
     if (status_w > left_w)
         status_w = left_w;
 
-    button(y + 6, left_x, status_w,
+    int status_x = left_x + (left_w - status_w) / 2;
+    button(y + 6, status_x, status_w,
            s->ready_pending ? "WAIT..." :
            s->ready ? "READY" : "WAITING",
            s->ready ? JADE : ALERT);
 
-    text_at(y + 9, left_x, left_w,
-            "2-4 PLAYERS", INK, 0);
+    centered(y + 9, left_x, left_w, "2-4 PLAYERS", INK, 0);
 
     style(INK, 0);
     mvvline(y + 2, divider, ACS_VLINE, 8);
 
     int pot_x = right_x + (right_w - 24) / 2;
-
     pot_art(y + 2, pot_x);
 
-    centered(y + 10, right_x, right_w,
-             "招牌麻辣湯", INK, 1);
+    centered(y + 9, right_x, right_w,
+             "SIGNATURE HOT POT", INK, 1);
 
     int gap = 2;
     int bw = (w - gap * 2) / 3;
-
     int bx = x + (w - (bw * 3 + gap * 2)) / 2;
-    int by = y + 12;
+    int by = y + 13;
 
     fill(by, bx, 3, bw, ALERT);
-
     centered(by + 1, bx, bw,
              s->ready ? "[R] CANCEL" : "[R] READY",
              ALERT, 1);
 
     fill(by, bx + bw + gap, 3, bw, JADE);
-
-    centered(by + 1, bx + bw + gap,
-             bw, "[S] START", JADE, 1);
+    centered(by + 1, bx + bw + gap, bw,
+             "[S] START", JADE, 1);
 
     fill(by, bx + 2 * (bw + gap), 3, bw, JADE);
+    centered(by + 1, bx + 2 * (bw + gap), bw,
+             "[Q] EXIT", JADE, 1);
 
-    centered(by + 1, bx + 2 * (bw + gap),
-             bw, "[Q] EXIT", JADE, 1);
-
-    int info_y = LINES - 6;
-
-    if (info_y < y + 15)
-        info_y = y + 15;
-
-    centered(info_y, x, w,
+    centered(by + 5, x, w,
              "최소 2명 준비 완료 시 영업 시작",
              WALL, 0);
 }
+
 
 
 
@@ -828,7 +788,7 @@ static void malatang(const ClientState *s)
     panel(12, x, 12, w,
           s->game_type == GAME_MALATANG_EN
           ? "ENGLISH ORDER"
-          : "點菜單 / 마라탕 주문서");
+          : "HOT POT ORDER");
 
     text_at(14, x + 3, w - 6,
             "주문 재료를 하나씩 입력하세요.",
@@ -864,7 +824,7 @@ static void guobaorou(const ClientState *s)
     int w = COLS - 12;
 
     panel(12, x, 13, w,
-          "鍋包肉 / 꿔바로우 조리대");
+          "GUOBAOROU / FRY STATION");
 
     centered(14, x + 1, w - 2,
              "색상이 변한 순서를 기억하세요!",
@@ -928,7 +888,7 @@ static void chinese(const ClientState *s)
     int w = COLS - 12;
 
     panel(12, x, 12, w,
-          "貴客到來 / 중국인 손님");
+          "CHINESE GUEST");
 
     centered(14, x + 1, w - 2,
              "한자에 해당하는 재료를 찾아주세요.",
@@ -975,7 +935,7 @@ static void complaint(const ClientState *s)
     int w = COLS - 12;
 
     panel(12, x, 14, w,
-          "!! 컴플레인 발생 !!");
+          "COMPLAINT EVENT");
 
     text_at(14, x + 3, w - 6,
             "CUSTOMER / 손님", INK, 1);
@@ -1064,7 +1024,7 @@ static void ranking(const ClientState *s)
     int w = COLS - 12;
 
     panel(12, x, 13, w,
-          "營業結算 / ROUND RANKING");
+          "ROUND RANKING");
 
     centered(14, x + 1, w - 2,
              "* 이번 영업 순위표 *",
@@ -1109,7 +1069,7 @@ static void final_result(const ClientState *s)
     int w = COLS - 12;
 
     panel(12, x, 13, w,
-          "今日結算 / FINAL RESULT");
+          "FINAL RESULT");
 
     centered(14, x + 1, w - 2,
              "* * * 최고의 요리사 * * *",
@@ -1217,7 +1177,7 @@ void ui_draw(const ClientState *s)
            s->connected ? "ONLINE" : "OFFLINE",
            s->connected ? JADE : ALERT);
 
-    button(LINES - 4, COLS - 19, 13,
+    button(LINES - 4, COLS - 21, 15,
            "F10 : EXIT", SIGN);
 
     if (s->notice[0] &&
