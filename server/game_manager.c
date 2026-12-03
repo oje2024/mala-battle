@@ -94,6 +94,11 @@ int game_manager_begin(GameSession *s, uint32_t game_id)
             if (malatang_generate(&s->order,s->type,MALATANG_MIN_INGREDIENTS)<0) return -1;
             for (int i=0;i<MAX_CLIENTS;i++) malatang_progress_reset(&s->progress[i]);
             limit_ms = malatang_time_limit(s->order.count)*1000L;
+            // 영어 타자 게임만 3초 추가
+            if (s->type == GAME_MALATANG_EN) {
+                limit_ms += 3000L;
+            }
+
             break;
         case GAME_GUOBAOROU:
             if (guobaorou_generate(&s->guobaorou)<0) return -1;
@@ -198,6 +203,7 @@ int game_manager_submit_answer(GameSession *s,int slot,const char *answer)
     if(clock_gettime(CLOCK_MONOTONIC,&now)<0 || game_manager_timed_out(s,now) || game_manager_tie_elapsed(s,now)) return -1;
     if(s->type==GAME_GUOBAOROU) {
         if (before(now, s->answer_opens)) { errno=EAGAIN; return -1; }
+
         int ok=guobaorou_check(&s->guobaorou,answer);
         if(ok<0) return -1;
         if(ok) {

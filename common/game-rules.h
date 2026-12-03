@@ -39,10 +39,10 @@
 #define GUOBAOROU_CELL_COUNT 6
 
 // Provisional: color change interval
-#define GUOBAOROU_FLASH_MS 700
+#define GUOBAOROU_FLASH_MS 850
 
 // Provisional: answer time in seconds
-#define GUOBAOROU_ANSWER_SECONDS 12
+#define GUOBAOROU_ANSWER_SECONDS 10
 
 // =====================================
 // Chinese customer
@@ -55,7 +55,7 @@
 #define CHINESE_CANDIDATE_COUNT 4
 
 // Confirmed: answer time
-#define CHINESE_ANSWER_SECONDS 5
+#define CHINESE_ANSWER_SECONDS 7
 
 // Provisional: number of Chinese words
 #define CHINESE_QUESTION_COUNT 3

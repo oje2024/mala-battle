@@ -2,6 +2,7 @@
 #include "server.h"
 #include "game_manager.h"
 #include "score.h"
+#include "../game/customer_reaction.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -23,12 +24,26 @@ static struct timespec shift_deadline;
 static struct timespec break_deadline;
 static int shift_start_points[MAX_CLIENTS];
 #define SHIFT_BREAK_SECONDS 5
+#define CUSTOMER_REACTION_MS 1500
+static struct timespec reaction_deadline;
 static uint32_t next_game_id = 1;
 static int current_shift = SHIFT_OPEN;
 
 static struct timespec add_seconds(struct timespec t, int seconds)
 {
     t.tv_sec += seconds;
+    return t;
+}
+static struct timespec add_ms(struct timespec t, long ms)
+{
+    t.tv_sec += ms / 1000;
+    t.tv_nsec += (ms % 1000) * 1000000L;
+
+    if (t.tv_nsec >= 1000000000L) {
+        ++t.tv_sec;
+        t.tv_nsec -= 1000000000L;
+    }
+
     return t;
 }
 static int time_reached(struct timespec now, struct timespec deadline)
@@ -346,6 +361,88 @@ static void begin_next_shift(Player players[], fd_set *reads,
     begin_minigame(players, reads, session);
 }
 
+
+static void finish_reaction(Player players[], fd_set *reads,
+                            ServerState *state, GameSession *session)
+{
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
+        return;
+
+    // 아직 영업시간이 남았으면 다음 미니게임 시작
+    if (!time_reached(now, shift_deadline)) {
+        *state = STATE_PLAYING;
+        begin_minigame(players, reads, session);
+        return;
+    }
+
+    // 영업시간이 끝났다면 라운드 순위 발표
+    char ranking[MAX_PAYLOAD_SIZE];
+    format_shift_ranking(players, ranking);
+
+    broadcast_game(players, reads, MSG_SHIFT_END,
+                   current_shift, 0, ranking);
+
+    printf("[SHIFT] %d completed: %s\n",
+           current_shift, ranking);
+
+    if (current_shift < SHIFT_CLOSE) {
+        // 다음 영업 전 기존 5초 휴식
+        break_deadline = add_seconds(now, SHIFT_BREAK_SECONDS);
+        *state = STATE_SHIFT_BREAK;
+
+        broadcast_timer(players, reads, "BREAK",
+                        break_deadline, 0, 0);
+
+        printf("[SHIFT] 5-second break before next shift\n");
+    } else {
+        // 마지막 영업 종료
+        char points[100];
+        if (score_format(&scoreboard, points, sizeof(points)) < 0)
+            return;
+
+        broadcast_game(players, reads, MSG_GAME_END,
+                       current_shift, 0, points);
+
+        *state = STATE_FINISHED;
+        printf("[GAME] Finished %s\n", points);
+    }
+}
+
+
+// Every player receives a reaction reflecting their own win/loss.
+// The next order is not sent until the 1500 ms reaction state finishes.
+static void broadcast_customer_reactions(Player players[], fd_set *reads,
+                                         const GameSession *session)
+{
+    CustomerReactionGame game;
+    switch (session->type) {
+        case GAME_MALATANG_KO:
+        case GAME_MALATANG_EN: game = REACTION_MALATANG; break;
+        case GAME_GUOBAOROU: game = REACTION_GUOBAOROU; break;
+        case GAME_CHINESE: game = REACTION_CHINESE; break;
+        case GAME_COMPLAINT: game = REACTION_COMPLAINT; break;
+        default: return;
+    }
+
+    for (int i = 0; i < MAX_CLIENTS; ++i) {
+        if (players[i].fd < 0 || !players[i].active) continue;
+        CustomerReactionResult result = game_manager_winner(session, i)
+                                      ? REACTION_SUCCESS : REACTION_FAILURE;
+        const char *line = customer_reaction_get(game, result);
+        if (!line) line = "";
+        char payload[MAX_PAYLOAD_SIZE];
+        int n = snprintf(payload, sizeof(payload),
+                         "REACTION|DURATION_MS=%d|TEXT=%s",
+                         CUSTOMER_REACTION_MS, line);
+        if (n < 0 || (size_t)n >= sizeof(payload)) continue;
+        if (send_game_reply(players[i].fd, MSG_CUSTOMER_REACTION,
+                            current_shift, session->game_id, payload) < 0) {
+            remove_client(&players[i], reads);
+        }
+    }
+}
+
 static void finish_minigame(Player players[], fd_set *reads,
                             ServerState *state, GameSession *session)
 {
@@ -378,26 +475,15 @@ static void finish_minigame(Player players[], fd_set *reads,
                    session->game_id, points);
     printf("[MINIGAME] %s %s\n", winner, points);
 
+    broadcast_customer_reactions(players, reads, session);
+
     struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) return;
-    if (!time_reached(now, shift_deadline)) {
-        begin_minigame(players, reads, session);
+    if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
         return;
-    }
-    char ranking[MAX_PAYLOAD_SIZE];
-    format_shift_ranking(players, ranking);
-    broadcast_game(players, reads, MSG_SHIFT_END, current_shift, 0, ranking);
-    printf("[SHIFT] %d completed: %s\n", current_shift, ranking);
-    if (current_shift < SHIFT_CLOSE) {
-        break_deadline = add_seconds(now, SHIFT_BREAK_SECONDS);
-        *state = STATE_SHIFT_BREAK;
-        broadcast_timer(players, reads, "BREAK", break_deadline, 0, 0);
-        printf("[SHIFT] 5-second break before next shift\n");
-    } else {
-        broadcast_game(players, reads, MSG_GAME_END, current_shift, 0, points);
-        *state = STATE_FINISHED;
-        printf("[GAME] Finished %s\n", points);
-    }
+
+    // Do not start the next minigame (or finish the shift) yet.
+    reaction_deadline = add_ms(now, CUSTOMER_REACTION_MS);
+    *state = STATE_REACTION;
 }
 
 static int handle_message(Player players[], int idx, fd_set *reads,
@@ -620,6 +706,15 @@ int main(int argc, char **argv)
         if (events < 0) {
             if (errno == EINTR) continue;
             perror("select"); break;
+        }
+        if (state == STATE_REACTION) {
+            struct timespec now;
+
+            if (clock_gettime(CLOCK_MONOTONIC, &now) == 0 &&
+                time_reached(now, reaction_deadline)) {
+
+                finish_reaction(players, &reads, &state, &session);
+            }
         }
         if (state == STATE_SHIFT_BREAK) {
             struct timespec now;
