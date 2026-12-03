@@ -37,7 +37,8 @@ typedef enum {
     MSG_MINIGAME_END = 18,
     MSG_START_REQUEST = 19,  // Lobby: request early start
     MSG_LOBBY_STATE = 20, // Lobby information
-    MSG_TIMER_SYNC = 21 // Timer information
+    MSG_TIMER_SYNC = 21, // Timer information
+    MSG_CUSTOMER_REACTION = 22
 
 } MessageType;
 

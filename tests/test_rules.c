@@ -30,7 +30,7 @@ int main(void) {
 
     // Chinese customer
     assert(CHINESE_CANDIDATE_COUNT == 4);
-    assert(CHINESE_ANSWER_SECONDS == 5);
+    assert(CHINESE_ANSWER_SECONDS == 7);
     assert(CHINESE_EVENT_PERCENT == 10);
 
     // Complaint
