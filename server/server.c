@@ -24,7 +24,7 @@ static struct timespec shift_deadline;
 static struct timespec break_deadline;
 static int shift_start_points[MAX_CLIENTS];
 #define SHIFT_BREAK_SECONDS 5
-#define CUSTOMER_REACTION_MS 1500
+#define CUSTOMER_REACTION_MS 2200
 static struct timespec reaction_deadline;
 static uint32_t next_game_id = 1;
 static int current_shift = SHIFT_OPEN;
