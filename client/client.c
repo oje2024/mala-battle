@@ -253,6 +253,9 @@ static void parse_question(ClientState *s,
 
         limit_ms = 10000
             + (s->ingredient_count - 5) * 1000;
+
+        if (s->game_type == GAME_MALATANG_EN)
+            limit_ms += 3000;
     }
 
     else if (s->game_type == GAME_GUOBAOROU) {
@@ -262,10 +265,10 @@ static void parse_question(ClientState *s,
         char *sequence = strtok_r(NULL, "|", &save);
         char *interval = strtok_r(NULL, "|", &save);
 
-        s->flash_ms = interval ? atoi(interval) : 700;
+        s->flash_ms = interval ? atoi(interval) : 850;
 
         if (s->flash_ms <= 0 || s->flash_ms > 10000)
-            s->flash_ms = 700;
+            s->flash_ms = 850;
 
         if (!sequence)
             return;
@@ -291,7 +294,7 @@ static void parse_question(ClientState *s,
             return;
 
         limit_ms = s->fry_count * s->flash_ms
-                   + 12000;
+                   + 10000;
     }
 
     else if (s->game_type == GAME_CHINESE) {
@@ -305,7 +308,7 @@ static void parse_question(ClientState *s,
         if (parse_list(options, s->candidates, 4) != 4)
             return;
 
-        limit_ms = 5000;
+        limit_ms = 7000;
     }
 
     else if (s->game_type == GAME_COMPLAINT) {
@@ -395,6 +398,83 @@ static void show_winners(ClientState *s,
     s->notice_until_ms = now_ms() + 2500;
 }
 
+
+static ReactionMood get_result_mood(
+    const char *payload, int player_id)
+{
+    if (!strcmp(payload, "NO_WINNER"))
+        return REACTION_FAIL;
+
+    if (strncmp(payload, "WIN|", 4) != 0)
+        return REACTION_NEUTRAL;
+
+    char copy[MAX_PAYLOAD_SIZE];
+
+    snprintf(copy, sizeof(copy),
+             "%s", payload + 4);
+
+    char *save = NULL;
+    char *token = strtok_r(copy, ",", &save);
+
+    while (token) {
+        if (atoi(token) == player_id)
+            return REACTION_SUCCESS;
+
+        token = strtok_r(NULL, ",", &save);
+    }
+
+    return REACTION_FAIL;
+}
+
+static void receive_reaction(
+    ClientState *s, const Message *msg)
+{
+    const char *payload = msg->payload;
+
+    if (strncmp(payload, "REACTION|", 9) != 0)
+        return;
+
+    const char *text = strstr(payload, "|TEXT=");
+
+    if (!text)
+        return;
+
+    int duration = 2200;
+
+    const char *time =
+        strstr(payload, "|DURATION_MS=");
+
+    if (time && time < text) {
+        long parsed = strtol(time + 13, NULL, 10);
+
+        if (parsed > 0 && parsed <= 30000)
+            duration = (int)parsed;
+    }
+
+    snprintf(s->reaction_text,
+             sizeof(s->reaction_text),
+             "%s", text + 6);
+
+    s->reaction_duration_ms = duration;
+    s->reaction_until_ms = now_ms() + duration;
+    s->reaction_game_id = msg->game_id;
+
+    s->reaction_mood = REACTION_NEUTRAL;
+
+    if (s->last_result_game_id == msg->game_id)
+        s->reaction_mood = s->last_result_mood;
+
+    s->active_game = false;
+    s->submitted = true;
+    s->screen = SCREEN_REACTION;
+
+    input_clear(s);
+
+    snprintf(s->status, sizeof(s->status),
+             "손님 반응 / 다음 주문 준비 중");
+}
+
+
 void client_handle_message(ClientState *s,
                            const Message *msg)
 {
@@ -447,6 +527,13 @@ void client_handle_message(ClientState *s,
         break;
 
     case MSG_GAME_START:
+        s->reaction_text[0] = '\0';
+        s->reaction_until_ms = 0;
+        s->reaction_mood = REACTION_NEUTRAL;
+        s->last_result_mood = REACTION_NEUTRAL;
+        s->last_result_game_id = 0;
+        s->question[0] = '\0';
+
         s->round = msg->round;
         s->game_id = msg->game_id;
         s->screen = SCREEN_GAME;
@@ -504,7 +591,39 @@ void client_handle_message(ClientState *s,
                  : "답안 제출 완료!");
         break;
 
+    case MSG_CUSTOMER_REACTION:
+        receive_reaction(s, msg);
+        break;
+
     case MSG_MINIGAME_END:
+
+        if (!s->chef_win_seen ||
+            s->chef_win_game_id != msg->game_id ||
+            s->chef_win_round != msg->round) {
+
+            for (int i = 0; i < UI_MAX_PLAYERS; i++) {
+                if (get_result_mood(msg->payload, i + 1)
+                    == REACTION_SUCCESS) {
+
+                    s->chef_wins[i]++;
+                }
+            }
+
+            s->chef_win_seen = true;
+            s->chef_win_game_id = msg->game_id;
+            s->chef_win_round = msg->round;
+        }
+
+        s->last_result_mood =
+            get_result_mood(msg->payload, s->player_id);
+
+        s->last_result_game_id = msg->game_id;
+
+        if (s->screen == SCREEN_REACTION &&
+            s->reaction_game_id == msg->game_id) {
+            s->reaction_mood = s->last_result_mood;
+        }
+
         s->active_game = false;
         input_clear(s);
         show_winners(s, msg->payload);

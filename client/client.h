@@ -26,8 +26,15 @@ typedef enum {
     SCREEN_GAME,
     SCREEN_BREAK,
     SCREEN_FINAL,
-    SCREEN_SPECTATOR
+    SCREEN_SPECTATOR,
+    SCREEN_REACTION
 } ScreenType;
+
+typedef enum {
+    REACTION_NEUTRAL,
+    REACTION_SUCCESS,
+    REACTION_FAIL
+} ReactionMood;
 
 typedef struct {
     int rank;
@@ -84,6 +91,22 @@ typedef struct {
     int64_t shift_start_ms;
     int64_t break_start_ms;
     int64_t notice_until_ms;
+
+    char reaction_text[MAX_PAYLOAD_SIZE];
+
+    int reaction_duration_ms;
+    int64_t reaction_until_ms;
+
+    ReactionMood reaction_mood;
+    ReactionMood last_result_mood;
+
+    uint32_t reaction_game_id;
+    uint32_t last_result_game_id;
+
+    int chef_wins[UI_MAX_PLAYERS];
+    uint32_t chef_win_game_id;
+    int chef_win_round;
+    bool chef_win_seen;
 
     ProtocolReader reader;
 
