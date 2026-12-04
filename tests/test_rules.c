@@ -17,19 +17,20 @@ int main(void) {
 
     // Malatang
     assert(MALATANG_MIN_INGREDIENTS == 5);
-    assert(MALATANG_MAX_INGREDIENTS == 8);
+    assert(MALATANG_MAX_INGREDIENTS == 13);
     assert(MALATANG_MAX_DUPLICATES == 2);
 
     assert(malatang_time_limit(5) == 10);
     assert(malatang_time_limit(8) == 13);
-    assert(malatang_time_limit(9) == -1);
+    assert(malatang_time_limit(9) == 14);
+    assert(malatang_time_limit(14) == -1);
 
     // Guobaorou
-    assert(GUOBAOROU_CELL_COUNT == 6);
+    assert(GUOBAOROU_CELL_COUNT == 9);
 
     // Chinese customer
     assert(CHINESE_CANDIDATE_COUNT == 4);
-    assert(CHINESE_ANSWER_SECONDS == 5);
+    assert(CHINESE_ANSWER_SECONDS == 7);
     assert(CHINESE_EVENT_PERCENT == 10);
 
     // Complaint
